@@ -1,0 +1,18 @@
+# Core Python dependencies for scripts 02 and 05–08.
+# Versions are intentionally unpinned; resolve and test them for your platform.
+anndata
+h5py
+matplotlib
+numpy
+pandas
+scanpy[leiden]
+scipy
+
+# Python kernel for VS Code notebooks
+ipykernel
+
+# Optional analyses in scripts/08_marker_genes.py:
+# gseapy
+# scvelo
+
+# CellBender is a separate command-line tool; see the README.
