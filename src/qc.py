@@ -1,266 +1,311 @@
-"""Create per-sample QC-ready AnnData files from 10x-style H5 matrices.
-
-Input:
-    User-provided directory containing 10x-style .h5 files.
-
-Output:
-    results/qc/<sample>.h5ad
-    results/qc/qc_summary.tsv
-    plots/qc/<sample>_qc.png
-
-Usage:
-    python3 scripts/05_qc.py data/filtered_h5
-    python3 scripts/05_qc.py data/clean_data
-    python3 scripts/05_qc.py /path/to/h5_directory --output-dir results/qc
-"""
+"""Calculate and explore QC metrics from imported AnnData files (no filtering)."""
 
 import argparse
-from pathlib import Path
 
 import anndata as ad
-import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy.sparse import csc_matrix
+import scanpy as sc
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_DIR = REPO_ROOT / "results" / "qc"
-PLOTS_DIR = REPO_ROOT / "plots" / "qc"
+from b01_audit import scRNAseq_ROOT, DATASET_ID, EXPECTED_SAMPLES
 
 
-def decode_strings(values) -> list[str]:
-    return [
-        value.decode("utf-8") if isinstance(value, bytes) else str(value)
-        for value in values
-    ]
+# 1. Configuration
+DATA_DIR = scRNAseq_ROOT / "data" / "processed" / DATASET_ID
+INPUT_DIR = DATA_DIR / "imported"
+OUTPUT_DIR = DATA_DIR / "qc_metrics"
+METADATA_DIR = scRNAseq_ROOT / "data" / "metadata" / DATASET_ID
+REPORT_DIR = scRNAseq_ROOT / "reports" / "qc" / DATASET_ID
+PLOTS_DIR = scRNAseq_ROOT / "plots" / "qc" / DATASET_ID
+
+QC_METRICS = ["total_counts", "n_genes_by_counts", "pct_counts_mt", "pct_counts_ribo"]
+MT_TOLERANCE = 1e-4  # Percentage points; diagnostic only.
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Create per-sample QC-ready AnnData files from 10x-style H5 matrices."
-    )
-    parser.add_argument(
-        "input_dir",
-        type=Path,
-        help="Directory containing .h5 files to process. Search is recursive within this directory only.",
-    )
-    parser.add_argument(
-        "--output-dir",
-        type=Path,
-        default=OUTPUT_DIR,
-        help="Directory for output .h5ad files. Default: results/qc.",
-    )
-    parser.add_argument(
-        "--plots-dir",
-        type=Path,
-        default=PLOTS_DIR,
-        help="Directory for output QC plots. Default: plots/qc.",
-    )
-    return parser.parse_args()
+# 2. Load imported AnnData and calculate QC metrics
+def load_sample(sample_id):
+    input_path = INPUT_DIR / f"{sample_id}_imported.h5ad"
+    adata = ad.read_h5ad(input_path)
 
-
-def sample_id_from_h5_path(path: Path) -> str:
-    # STARsolo paths are usually:
-    # results/preprocess/<sample>/Solo.out/Gene/filtered/filtered_feature_bc_matrix.h5
-    # For this layout, the sample name is several parents above the H5 file.
-    if (
-        path.name in {"filtered_feature_bc_matrix.h5", "raw_feature_bc_matrix.h5"}
-        and path.parent.name in {"filtered", "raw"}
-        and len(path.parents) > 3
-        and path.parents[2].name == "Solo.out"
-    ):
-        return path.parents[3].name
-
-    if path.name.endswith("_cellbender.h5"):
-        return path.name.removesuffix("_cellbender.h5")
-
-    if path.name in {"filtered_feature_bc_matrix.h5", "raw_feature_bc_matrix.h5"}:
-        return path.parent.name
-
-    return path.stem
-
-
-def find_h5_files(input_dir: Path) -> dict[str, Path]:
-    if not input_dir.is_dir():
-        raise FileNotFoundError(f"Input directory not found: {input_dir}")
-
-    sample_files: dict[str, Path] = {}
-    duplicate_samples: dict[str, list[Path]] = {}
-
-    for path in sorted(input_dir.rglob("*.h5")):
-        sample_id = sample_id_from_h5_path(path)
-        if sample_id in sample_files:
-            duplicate_samples.setdefault(sample_id, [sample_files[sample_id]]).append(path)
-            continue
-        sample_files[sample_id] = path
-
-    if duplicate_samples:
-        details = "\n".join(
-            f"{sample_id}: {', '.join(str(path) for path in paths)}"
-            for sample_id, paths in sorted(duplicate_samples.items())
-        )
-        raise ValueError(
-            "Multiple .h5 files resolved to the same sample ID. "
-            "Point to a narrower directory or rename files:\n"
-            f"{details}"
-        )
-
-    return sample_files
-
-
-def read_10x_h5(h5_path: Path) -> ad.AnnData:
-    with h5py.File(h5_path, "r") as handle:
-        matrix_group = handle["matrix"]
-        matrix = csc_matrix(
-            (
-                matrix_group["data"][:],
-                matrix_group["indices"][:],
-                matrix_group["indptr"][:],
-            ),
-            shape=tuple(matrix_group["shape"][:]),
-        ).T.tocsr()
-
-        barcodes = decode_strings(matrix_group["barcodes"][:])
-
-        features_group = matrix_group["features"]
-        gene_ids = decode_strings(features_group["id"][:])
-        gene_symbols = decode_strings(features_group["name"][:])
-        feature_types = decode_strings(features_group["feature_type"][:])
-
-    obs = pd.DataFrame(index=pd.Index(barcodes))
-    var = pd.DataFrame(
-        {
-            "gene_id": gene_ids,
-            "gene_symbol": gene_symbols,
-            "feature_type": feature_types,
-        },
-        index=pd.Index(gene_symbols),
-    )
-    adata = ad.AnnData(X=matrix, obs=obs, var=var)
-    adata.var_names_make_unique()
+    print("Input:", input_path)
+    print(adata)
     return adata
 
 
-def load_sample(sample_id: str, h5_path: Path) -> ad.AnnData:
-    adata = read_10x_h5(h5_path)
-    mt_mask = adata.var_names.str.upper().str.startswith("MT-")
+def calculate_qc(adata):
+    # var_names contain gene symbols in the current GEO dataset.
+    symbols = adata.var_names.str.upper()
+    adata.var["mt"] = symbols.str.startswith("MT-")
+    adata.var["ribo"] = symbols.str.startswith(("RPS", "RPL"))
 
-    total_counts = np.asarray(adata.X.sum(axis=1)).ravel()
-    n_genes_by_counts = np.asarray((adata.X > 0).sum(axis=1)).ravel()
+    if not adata.var["mt"].any():
+        raise ValueError("No MT- genes found; verify gene symbols before mitochondrial QC")
 
-    if mt_mask.any():
-        mt_counts = np.asarray(adata[:, mt_mask].X.sum(axis=1)).ravel()
-        pct_counts_mt = np.divide(
-            mt_counts,
-            total_counts,
-            out=np.zeros_like(total_counts, dtype=float),
-            where=total_counts > 0,
-        ) * 100
-    else:
-        pct_counts_mt = np.zeros(adata.n_obs, dtype=float)
+    sc.pp.calculate_qc_metrics(
+        adata, 
+        qc_vars=["mt", "ribo"], 
+        percent_top=None,
+        log1p=False, 
+        out=False,
+    )
 
-    adata.obs["sample_id"] = sample_id
-    adata.obs["total_counts"] = total_counts
-    adata.obs["n_genes_by_counts"] = n_genes_by_counts
-    adata.obs["pct_counts_mt"] = pct_counts_mt
-    adata.var["mt"] = np.asarray(mt_mask)
-    adata.uns["source_h5"] = str(h5_path)
-    return adata
+    print("\n========== QC METRICS ==========")
+    print("Mitochondrial genes:", adata.var["mt"].sum())
+    print("Ribosomal-prefix genes:", adata.var["ribo"].sum())
+    print("\nCell QC metrics:")
+    print(adata.obs[QC_METRICS].head())
+    print("\nGene QC metrics:")
+    print(adata.var[["mt", "ribo", "n_cells_by_counts", "total_counts"]].head())
+    print("\nQC distribution:")
+    print(adata.obs[QC_METRICS].describe(percentiles=[.05, .5, .95]).to_string())
 
 
-def summarize_qc(sample_id: str, adata: ad.AnnData) -> dict[str, object]:
+# 3. Compare independently calculated mitochondrial percentages with GEO metadata
+def compare_published_mt(sample_id, adata):
+    geo_id = adata.obs["geo_id"].iloc[0]
+    metadata_path = METADATA_DIR / f"{geo_id}_{sample_id}_processed_metadata.tsv.gz"
+    metadata = pd.read_csv(
+        metadata_path,
+        sep="\t",
+        usecols=["Cell_Barcode", "Mitochondria_percent"],
+        dtype={"Cell_Barcode": str},
+        index_col="Cell_Barcode",
+    )
+
+    if not metadata.index.is_unique:
+        raise ValueError(f"Duplicate cell barcodes in {sample_id} metadata")
+
+    published = pd.to_numeric(
+        adata.obs["original_barcode"].map(metadata["Mitochondria_percent"]),
+        errors="coerce",
+    )
+    calculated = adata.obs["pct_counts_mt"]
+    valid = np.isfinite(published) & np.isfinite(calculated)
+    difference = calculated[valid] - published[valid]
+    close = difference.abs() <= MT_TOLERANCE
+
+    comparison = pd.DataFrame({
+        "calculated_pct_counts_mt": calculated,
+        "published_mitochondria_percent": published,
+        "difference_pp": calculated - published,
+    })
+
+    stats = {
+        "mt_comparable_cells": int(valid.sum()),
+        "mt_missing_or_invalid": int((~valid).sum()),
+        "published_mt_min": published[valid].min(),
+        "published_mt_median": published[valid].median(),
+        "published_mt_max": published[valid].max(),
+        "mt_median_difference_pp": difference.median(),
+        "mt_mean_abs_difference_pp": difference.abs().mean(),
+        "mt_max_abs_difference_pp": difference.abs().max(),
+        "mt_match_rate_valid": close.mean() if valid.any() else np.nan,
+    }
+
+    print("\n========== PUBLISHED MITOCHONDRIAL QC ==========")
+    print("Metadata:", metadata_path)
+    print(comparison.head().to_string())
+    for key, value in stats.items():
+        print(f"{key}: {value}")
+    print("Comparison tolerance (percentage points):", MT_TOLERANCE)
+    return stats
+
+
+# 4. Summarize QC metrics (descriptive thresholds only)
+def summarize_qc(sample_id, adata):
     obs = adata.obs
-    return {
+    summary = {
         "sample_id": sample_id,
         "n_cells": adata.n_obs,
         "n_genes": adata.n_vars,
-        "median_total_counts": float(np.median(obs["total_counts"])),
-        "p05_total_counts": float(np.quantile(obs["total_counts"], 0.05)),
-        "p95_total_counts": float(np.quantile(obs["total_counts"], 0.95)),
-        "median_n_genes_by_counts": float(np.median(obs["n_genes_by_counts"])),
-        "p05_n_genes_by_counts": float(np.quantile(obs["n_genes_by_counts"], 0.05)),
-        "p95_n_genes_by_counts": float(np.quantile(obs["n_genes_by_counts"], 0.95)),
-        "median_pct_counts_mt": float(np.median(obs["pct_counts_mt"])),
-        "pct_cells_mt_gt_20": float((obs["pct_counts_mt"] > 20).mean() * 100),
+        "n_mt_genes": int(adata.var["mt"].sum()),
+        "n_ribo_genes": int(adata.var["ribo"].sum()),
     }
 
+    for metric in QC_METRICS:
+        values = obs[metric]
+        summary[f"median_{metric}"] = values.median()
+        summary[f"p05_{metric}"] = values.quantile(.05)
+        summary[f"p95_{metric}"] = values.quantile(.95)
 
-def write_qc_plot(sample_id: str, adata: ad.AnnData, output_path: Path) -> None:
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    for threshold in (10, 15, 20):
+        summary[f"pct_cells_mt_gt_{threshold}"] = (
+            (obs["pct_counts_mt"] > threshold).mean() * 100
+        )
 
+    return summary
+
+
+# 5. Generate per-sample QC plots
+def write_qc_plot(sample_id, adata, output_path):
     obs = adata.obs
     total_counts = obs["total_counts"]
     n_genes = obs["n_genes_by_counts"]
     pct_mt = obs["pct_counts_mt"]
+    pct_ribo = obs["pct_counts_ribo"]
 
-    fig, axes = plt.subplots(2, 2, figsize=(11, 9))
+    fig, axes = plt.subplots(2, 3, figsize=(15, 9))
+    histograms = [
+        (axes[0, 0], total_counts, "Count depth", "Total counts"),
 
-    axes[0, 0].hist(total_counts, bins=80, color="#9ecae1", edgecolor="none")
-    axes[0, 0].set_title("Count depth")
-    axes[0, 0].set_xlabel("Total counts")
-    axes[0, 0].set_ylabel("Cells")
+        (axes[0, 1], n_genes, "Detected genes", "Number of genes"),
 
-    axes[0, 1].hist(n_genes, bins=80, color="#9ecae1", edgecolor="none")
-    axes[0, 1].set_title("Detected genes")
-    axes[0, 1].set_xlabel("Number of genes")
-    axes[0, 1].set_ylabel("Cells")
+        (axes[0, 2], pct_mt, "Mitochondrial fraction", "Mitochondrial counts (%)"),
+
+        (axes[1, 0], pct_ribo, "Ribosomal fraction", "Ribosomal counts (%)"),
+    ]
+
+    for ax, values, title, xlabel in histograms:
+        ax.hist(values, bins=80, color="#9ecae1", edgecolor="none")
+        ax.set(title=title, xlabel=xlabel, ylabel="Cells")
 
     ranked_counts = np.sort(total_counts.to_numpy())[::-1]
-    axes[1, 0].plot(np.arange(1, len(ranked_counts) + 1), ranked_counts)
-    axes[1, 0].set_yscale("log")
-    axes[1, 0].set_title("Barcode rank")
-    axes[1, 0].set_xlabel("Barcode rank")
-    axes[1, 0].set_ylabel("Count depth")
+    axes[1, 1].plot(
+        np.arange(1, len(ranked_counts) + 1), 
+        ranked_counts
+    )
+    axes[1, 1].set_yscale("log")
+    axes[1, 1].set(
+        title="Retained-cell count rank", 
+        xlabel="Cell rank", 
+        ylabel="Total counts"
+    )
 
-    scatter = axes[1, 1].scatter(
-        total_counts,
-        n_genes,
-        c=pct_mt,
-        s=2,
-        cmap="viridis",
+    scatter = axes[1, 2].scatter(
+        total_counts, 
+        n_genes, 
+        c=pct_mt, 
+        s=2, 
+        cmap="viridis", 
         alpha=0.5,
     )
-    axes[1, 1].set_title("Genes vs count depth")
-    axes[1, 1].set_xlabel("Total counts")
-    axes[1, 1].set_ylabel("Number of genes")
+    axes[1, 2].set(
+        title="Genes vs count depth", 
+        xlabel="Total counts", 
+        ylabel="Number of genes"
+    )
+    fig.colorbar(
+        scatter, 
+        ax=axes[1, 2], 
+        label="Mitochondrial counts (%)"
+    )
 
-    cbar = fig.colorbar(scatter, ax=axes[1, 1])
-    cbar.set_label("Mitochondrial counts (%)")
-
-    fig.suptitle(sample_id)
+    fig.suptitle(f"{sample_id} — QC before filtering")
     fig.tight_layout()
-    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    fig.savefig(
+        output_path,
+          dpi=300, 
+          bbox_inches="tight"
+    )
     plt.close(fig)
 
 
-def main() -> None:
-    args = parse_args()
-    input_dir = args.input_dir.expanduser().resolve()
-    output_dir = args.output_dir.expanduser().resolve()
-    plots_dir = args.plots_dir.expanduser().resolve()
+# 6. Compare QC distributions across samples
+def write_combined_qc_plot(cell_metrics, output_path):
+    fig, axes = plt.subplots(2, 2, figsize=(14, 9))
+    samples = cell_metrics["sample_id"].unique()
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    plots_dir.mkdir(parents=True, exist_ok=True)
+    for ax, metric in zip(axes.flat, QC_METRICS):
+        groups = [
+            cell_metrics.loc[cell_metrics["sample_id"] == s, metric] for s in samples
+        ]
+            
+        ax.boxplot(groups, showfliers=False)
+        ax.set_xticks(
+            range(1, len(samples) + 1), 
+            samples, 
+            rotation=45, 
+            ha="right"
+        )
+        ax.set_title(metric)
+        if metric.startswith("pct_"):
+            ax.set_ylabel("Percent (%)")
 
-    sample_files = find_h5_files(input_dir)
-    if not sample_files:
-        raise FileNotFoundError(f"No .h5 files found in {input_dir}")
+    fig.suptitle("QC distributions across samples (outlier points hidden in plots only)")
+    fig.tight_layout()
+    fig.savefig(
+        output_path, 
+        dpi=300, 
+        bbox_inches="tight"
+    )
+    plt.close(fig)
 
-    summary_rows = []
-    for sample_id, h5_path in sample_files.items():
-        adata = load_sample(sample_id, h5_path)
 
-        adata.write_h5ad(output_dir / f"{sample_id}.h5ad")
-        write_qc_plot(sample_id, adata, plots_dir / f"{sample_id}_qc.png")
-        summary_rows.append(summarize_qc(sample_id, adata))
+# 7. Coordinate QC exploration
+def run_analysis(args):
+    samples = [args.sample] if args.sample else EXPECTED_SAMPLES
+    for directory in (OUTPUT_DIR, REPORT_DIR, PLOTS_DIR):
+        directory.mkdir(parents=True, exist_ok=True)
 
-        print(f"Wrote {sample_id}.h5ad from {h5_path.name} with shape {adata.shape}")
+    results = []
+    cell_metrics = []
 
-    summary_path = output_dir / "qc_summary.tsv"
-    pd.DataFrame(summary_rows).to_csv(summary_path, sep="\t", index=False)
-    print(f"Wrote QC summary to {summary_path}")
+    for sample_id in samples:
+        print(f"\n{'=' * 60}\nQC: {sample_id}\n{'=' * 60}")
+
+        adata = load_sample(sample_id)
+        calculate_qc(adata)
+
+        result = summarize_qc(sample_id, adata)
+
+        if not args.skip_published_metadata:
+            result.update(compare_published_mt(sample_id, adata))
+
+        # Preserve counts and all cells/genes. Only add QC annotations.
+        adata.uns["processing_stage"] = "qc_metrics"
+        output_path = OUTPUT_DIR / f"{sample_id}_qc_metrics.h5ad"
+
+        adata.write_h5ad(output_path, compression="gzip")
+        write_qc_plot(sample_id, adata, PLOTS_DIR / f"{sample_id}_qc.png")
+
+        results.append(result)
+        cell_metrics.append(adata.obs[["sample_id", *QC_METRICS]].copy())
+
+        print("\nSaved:", output_path)
+        print("Cells and genes retained:", adata.shape)
+        del adata
+
+    suffix = f"_{args.sample}" if args.sample else ""
+    summary = pd.DataFrame(results)
+    summary_path = REPORT_DIR / f"qc_summary{suffix}.tsv"
+    summary.to_csv(summary_path, sep="\t", index=False)
+
+    if len(samples) > 1:
+        write_combined_qc_plot(pd.concat(cell_metrics), PLOTS_DIR / "combined_qc.png")
+
+    print("\n========== QC SUMMARY ==========")
+    print(summary[["sample_id", "n_cells", "n_genes", *[f"median_{m}" for m in QC_METRICS]]].to_string(index=False))
+    print("Total cells retained:", summary["n_cells"].sum())
+    print("Summary:", summary_path)
+    print("QC plots:", PLOTS_DIR)
+    print("No QC filtering applied.")
+
+    return 0
+
+
+# 8. Command-line arguments and entry point
+def argpase():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--sample", 
+        choices=EXPECTED_SAMPLES, 
+        help="Process one sample; " \
+        "default: all nine"
+    )
+    parser.add_argument(
+        "--skip-published-metadata", 
+        action="store_true", 
+        help="Skip GEO mitochondrial comparison"
+    )
+
+    return parser.parse_args()
+
+
+def main():
+    args = argpase()
+    return run_analysis(args)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
