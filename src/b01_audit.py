@@ -187,6 +187,7 @@ def audit_sample(sample_id, result, issues):
     X.eliminate_zeros()
     values = X.data
 
+    assert X.shape is not None
     if min(X.shape) == 0 or X.nnz == 0:
         raise ValueError("Empty expression matrix")
     if np.iscomplexobj(values) or not np.isfinite(values).all():
@@ -198,6 +199,7 @@ def audit_sample(sample_id, result, issues):
     )
     negative_values = int(np.count_nonzero(values < 0))
 
+    assert X.shape is not None
     result.update(
         n_genes=X.shape[0],
         n_cells=X.shape[1],
@@ -269,6 +271,7 @@ def audit_sample(sample_id, result, issues):
     )
 
     print("\n========== DIMENSION AUDIT ==========")
+    assert X.shape is not None
     print("Matrix rows:", X.shape[0])
     print("Matrix columns:", X.shape[1])
     print("Number of genes:", len(genes))
