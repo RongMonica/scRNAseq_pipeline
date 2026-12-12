@@ -218,11 +218,12 @@ def write_combined_qc_plot(cell_metrics, output_path):
             rotation=45, 
             ha="right"
         )
-        ax.set_title(metric)
+        ax.tick_params(axis="both", labelsize=14)
+        ax.set_title(metric, fontsize=18)
         if metric.startswith("pct_"):
-            ax.set_ylabel("Percent (%)")
+            ax.set_ylabel("Percent (%)", fontsize=16)
 
-    fig.suptitle("QC distributions across samples (outlier points hidden in plots only)")
+    fig.suptitle("QC distributions across samples", fontsize=20)
     fig.tight_layout()
     fig.savefig(
         output_path, 
