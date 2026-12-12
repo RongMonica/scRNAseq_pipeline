@@ -7,6 +7,7 @@ import anndata as ad
 import pandas as pd
 from scipy.io import mmread
 from scipy.sparse import csr_matrix
+from typing import cast
 
 from b01_audit import (
     scRNAseq_ROOT,
@@ -42,7 +43,8 @@ def make_h5ad(sample_id):
 
     barcodes = validate_ids(barcodes, "cell barcodes")
     gene_ids = validate_ids(genes.iloc[:, GENE_ID_COL], "gene IDs")
-
+    
+    assert X.shape is not None
     if X.shape != (len(barcodes), len(genes)):
         raise ValueError("Matrix dimensions do not match barcodes and genes")
 
@@ -81,9 +83,9 @@ def make_h5ad(sample_id):
     print("\n========== ANNDATA OBJECT ==========")
     print(adata)
     print("\nCell metadata (.obs):")
-    print(adata.obs.head())
+    print(cast(pd.DataFrame, adata.obs).head())
     print("\nGene metadata (.var):")
-    print(adata.var.head())
+    print(cast(pd.DataFrame, adata.var).head())
 
     return adata
 
