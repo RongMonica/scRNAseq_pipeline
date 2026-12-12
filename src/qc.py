@@ -22,6 +22,11 @@ PLOTS_DIR = scRNAseq_ROOT / "plots" / "qc" / DATASET_ID
 QC_METRICS = ["total_counts", "n_genes_by_counts", "pct_counts_mt", "pct_counts_ribo"]
 MT_TOLERANCE = 1e-4  # Percentage points; diagnostic only.
 
+# Published QC thresholds
+MIN_COUNTS = 1000
+MIN_GENES = 500
+MAX_MT_PERCENT = 15.0
+
 
 # 2. Load imported AnnData and calculate QC metrics
 def load_sample(sample_id):
@@ -38,13 +43,18 @@ def calculate_qc(adata):
     symbols = adata.var_names.str.upper()
     adata.var["mt"] = symbols.str.startswith("MT-")
     adata.var["ribo"] = symbols.str.startswith(("RPS", "RPL"))
+    adata.var["hb"] = symbols.isin([
+        "HBA1", "HBA2", "HBB", "HBD",
+        "HBE1", "HBG1", "HBG2", "HBM",
+        "HBQ1", "HBZ",
+    ])
 
     if not adata.var["mt"].any():
         raise ValueError("No MT- genes found; verify gene symbols before mitochondrial QC")
 
     sc.pp.calculate_qc_metrics(
         adata, 
-        qc_vars=["mt", "ribo"], 
+        qc_vars=["mt", "ribo", "hb"], 
         percent_top=None,
         log1p=False, 
         out=False,
@@ -53,13 +63,17 @@ def calculate_qc(adata):
     print("\n========== QC METRICS ==========")
     print("Mitochondrial genes:", adata.var["mt"].sum())
     print("Ribosomal-prefix genes:", adata.var["ribo"].sum())
+    print("Hemoglobin genes:", adata.var["hb"].sum())
     print("\nCell QC metrics:")
-    print(adata.obs[QC_METRICS].head())
+    print(adata.obs[[*QC_METRICS, "pct_counts_hb"]].head())
     print("\nGene QC metrics:")
-    print(adata.var[["mt", "ribo", "n_cells_by_counts", "total_counts"]].head())
+    print(adata.var[["mt", "ribo", "hb", "n_cells_by_counts", "total_counts"]].head())
     print("\nQC distribution:")
-    print(adata.obs[QC_METRICS].describe(percentiles=[.05, .5, .95]).to_string())
-
+    print(
+        adata.obs[[*QC_METRICS, "pct_counts_hb"]]
+        .describe(percentiles=[.05, .5, .95])
+        .to_string()
+    )
 
 # 3. Compare independently calculated mitochondrial percentages with GEO metadata
 def compare_published_mt(sample_id, adata):
@@ -121,18 +135,42 @@ def summarize_qc(sample_id, adata):
         "n_genes": adata.n_vars,
         "n_mt_genes": int(adata.var["mt"].sum()),
         "n_ribo_genes": int(adata.var["ribo"].sum()),
+        "n_hb_genes": int(adata.var["hb"].sum()),
     }
 
-    for metric in QC_METRICS:
+    # Descriptive statistics
+    for metric in [*QC_METRICS, "pct_counts_hb"]:
         values = obs[metric]
+        summary[f"min_{metric}"] = values.min()
+        summary[f"max_{metric}"] = values.max()
         summary[f"median_{metric}"] = values.median()
         summary[f"p05_{metric}"] = values.quantile(.05)
         summary[f"p95_{metric}"] = values.quantile(.95)
 
+    # Mitochondrial threshold sensitivity
     for threshold in (10, 15, 20):
         summary[f"pct_cells_mt_gt_{threshold}"] = (
             (obs["pct_counts_mt"] > threshold).mean() * 100
         )
+
+    # Validate published QC thresholds
+    low_counts = obs["total_counts"] < MIN_COUNTS
+    low_genes = obs["n_genes_by_counts"] < MIN_GENES
+    high_mt = obs["pct_counts_mt"] > MAX_MT_PERCENT
+
+    failed_qc = low_counts | low_genes | high_mt
+
+    summary["n_low_counts"] = int(low_counts.sum())
+    summary["n_low_genes"] = int(low_genes.sum())
+    summary["n_high_mt"] = int(high_mt.sum())
+    summary["n_failed_qc"] = int(failed_qc.sum())
+    summary["pct_failed_qc"] = failed_qc.mean() * 100
+
+    print("\n========== QC THRESHOLD VALIDATION ==========")
+    print("Low-count cells:", summary["n_low_counts"])
+    print("Low-gene cells:", summary["n_low_genes"])
+    print("High-MT cells:", summary["n_high_mt"])
+    print("Total failed QC:", summary["n_failed_qc"])
 
     return summary
 
@@ -191,7 +229,7 @@ def write_qc_plot(sample_id, adata, output_path):
         label="Mitochondrial counts (%)"
     )
 
-    fig.suptitle(f"{sample_id} — QC before filtering")
+    fig.suptitle(f"{sample_id} — Imported matrix QC")
     fig.tight_layout()
     fig.savefig(
         output_path,
@@ -200,6 +238,52 @@ def write_qc_plot(sample_id, adata, output_path):
     )
     plt.close(fig)
 
+def write_hb_qc_plot(sample_id, adata, output_path):
+    obs = adata.obs
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+
+    # Hemoglobin fraction distribution
+    axes[0].hist(
+        obs["pct_counts_hb"],
+        bins=80,
+        color="#9ecae1",
+        edgecolor="none",
+    )
+    axes[0].set(
+        title="Hemoglobin fraction",
+        xlabel="Hemoglobin counts (%)",
+        ylabel="Cells",
+    )
+
+    # Transcriptome complexity colored by hemoglobin fraction
+    scatter = axes[1].scatter(
+        obs["total_counts"],
+        obs["n_genes_by_counts"],
+        c=obs["pct_counts_hb"],
+        s=3,
+        cmap="viridis",
+        alpha=0.6,
+        vmin=0,
+        vmax=100,
+    )
+
+    axes[1].set(
+        title="Genes vs count depth",
+        xlabel="Total counts",
+        ylabel="Number of genes",
+    )
+
+    fig.colorbar(
+        scatter,
+        ax=axes[1],
+        label="Hemoglobin counts (%)",
+    )
+
+    fig.suptitle(f"{sample_id} — Hemoglobin QC")
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
 
 # 6. Compare QC distributions across samples
 def write_combined_qc_plot(cell_metrics, output_path):
@@ -250,6 +334,24 @@ def run_analysis(args):
 
         result = summarize_qc(sample_id, adata)
 
+        if args.detect_doublets:
+            sc.pp.scrublet(
+                adata,
+                expected_doublet_rate=0.05,
+            )
+
+            result["n_predicted_doublets"] = int(
+                adata.obs["predicted_doublet"].sum()
+            )
+
+            result["pct_predicted_doublets"] = (
+                adata.obs["predicted_doublet"].mean() * 100
+            )
+
+            print("\n========== DOUBLET DETECTION ==========")
+            print("Predicted doublets:", result["n_predicted_doublets"])
+            print("Doublet percentage:", result["pct_predicted_doublets"])
+
         if not args.skip_published_metadata:
             result.update(compare_published_mt(sample_id, adata))
 
@@ -259,6 +361,7 @@ def run_analysis(args):
 
         adata.write_h5ad(output_path, compression="gzip")
         write_qc_plot(sample_id, adata, PLOTS_DIR / f"{sample_id}_qc.png")
+        write_hb_qc_plot(sample_id, adata, PLOTS_DIR / f"{sample_id}_hb_qc.png")
 
         results.append(result)
         cell_metrics.append(adata.obs[["sample_id", *QC_METRICS]].copy())
@@ -286,7 +389,7 @@ def run_analysis(args):
 
 
 # 8. Command-line arguments and entry point
-def argpase():
+def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--sample", 
@@ -299,12 +402,16 @@ def argpase():
         action="store_true", 
         help="Skip GEO mitochondrial comparison"
     )
-
+    parser.add_argument(
+        "--detect-doublets",
+        action="store_true",
+        help="Run per-sample Scrublet doublet detection",
+    )
     return parser.parse_args()
 
 
 def main():
-    args = argpase()
+    args = parse_args()
     return run_analysis(args)
 
 
