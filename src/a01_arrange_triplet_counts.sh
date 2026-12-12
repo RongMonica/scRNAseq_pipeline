@@ -17,8 +17,8 @@
 #       <sample>_processed_gene.tsv[.gz], or <sample>_processed_genes.tsv[.gz]
 #
 # Usage:
-#   bash scripts/01_arrange_triplet_counts.sh
-#   MODE=move bash scripts/01_arrange_triplet_counts.sh
+#   bash src/a01_arrange_triplet_counts.sh
+#   MODE=move bash src/a01_arrange_triplet_counts.sh
 #
 # Optional environment variables:
 #   SOURCE_DIR=/path/to/flat      # default: data/flat

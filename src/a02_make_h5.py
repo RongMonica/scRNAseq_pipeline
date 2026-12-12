@@ -13,10 +13,10 @@ Output:
     data/filtered_h5/<sample>/filtered_feature_bc_matrix.h5
 
 Usage:
-    python3 scripts/02_make_raw_h5.py
-    SAMPLE_NAME=<sample> python3 scripts/02_make_raw_h5.py
-    COUNT_TYPE=raw python3 scripts/02_make_raw_h5.py
-    COUNT_TYPE=processed python3 scripts/02_make_raw_h5.py
+    python3 src/a02_make_h5.py
+    SAMPLE_NAME=<sample> python3 src/a02_make_h5.py
+    COUNT_TYPE=raw python3 src/a02_make_h5.py
+    COUNT_TYPE=processed python3 src/a02_make_h5.py
 """
 
 import gzip

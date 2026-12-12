@@ -7,11 +7,11 @@ Output:
     data/clean_data/<sample>/<sample>_cellbender.h5
 
 Usage:
-    python scripts/04_cellbender.py
+    python src/a04_cellbender.py
 
 Pass CellBender options with CELLBENDER_EXTRA_ARGS:
     CELLBENDER_EXTRA_ARGS="--expected-cells 5000 --total-droplets-included 20000" \
-        python scripts/04_cellbender.py
+        python src/a04_cellbender.py
 """
 
 from pathlib import Path

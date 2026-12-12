@@ -3,11 +3,11 @@
 # Run the FASTQ-to-counts preprocessing pipeline across multiple samples.
 #
 # This is the batch runner for Path A:
-#   FASTQ files -> scripts/00_preprocess_fastq_to_counts.sh
+#   FASTQ files -> src/a00_preprocess_fastq_to_counts.sh
 #
 # Usage:
-#   bash scripts/03_run_fastq_samples.sh
-#   SAMPLE_SHEET=samples.csv bash scripts/03_run_fastq_samples.sh
+#   bash src/a03_run_fastq_samples.sh
+#   SAMPLE_SHEET=samples.csv bash src/a03_run_fastq_samples.sh
 #
 # SAMPLE_SHEET can be comma- or tab-separated with columns:
 #   sample_name,r1_fastq,r2_fastq
@@ -43,7 +43,7 @@ run_sample() {
     SAMPLE_NAME="$sample_name" \
     R1_FASTQ="$r1_fastq" \
     R2_FASTQ="$r2_fastq" \
-    bash "$SCRIPT_DIR/00_preprocess_fastq_to_counts.sh"
+    bash "$SCRIPT_DIR/a00_preprocess_fastq_to_counts.sh"
 }
 
 if [[ -n "$SAMPLE_SHEET" ]]; then

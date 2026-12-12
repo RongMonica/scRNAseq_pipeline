@@ -9,13 +9,13 @@ set -euo pipefail
 #   SAMPLE_NAME=AML_sample01 EXPECTED_STAR_VERSION=2.7.11b \
 #   R1_FASTQ=/reads/L001_R1.fastq.gz,/reads/L002_R1.fastq.gz \
 #   R2_FASTQ=/reads/L001_R2.fastq.gz,/reads/L002_R2.fastq.gz \
-#   bash scripts/00_preprocess_fastq_to_counts.sh
+#   bash src/a00_preprocess_fastq_to_counts.sh
 # A single R1/R2 pair works the same way. Supply lanes in the same order for
 # both mates. Use a separate OUTPUT_DIR for each run you wish to compare.
 # For reference provenance, set REFERENCE_RELEASE to the assembly/annotation
 # release and GENOME_FASTA to the FASTA used to build the index, if available.
 # To pass the output to QC, point data/processed/<sample> at Solo.out/Gene/filtered/
-# and run SAMPLE_NAME=<sample> COUNT_TYPE=processed python3 scripts/02_make_h5.py.
+# and run SAMPLE_NAME=<sample> COUNT_TYPE=processed python3 src/a02_make_h5.py.
 
 SECONDS=0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
