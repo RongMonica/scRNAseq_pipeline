@@ -27,6 +27,10 @@ MIN_COUNTS = 1000
 MIN_GENES = 500
 MAX_MT_PERCENT = 15.0
 
+# Doublet detection configuration
+RANDOM_SEED = 42
+EXPECTED_DOUBLET_RATE = 0.05
+N_PRIN_COMPS = 30
 
 # 2. Load imported AnnData and calculate QC metrics
 def load_sample(sample_id):
@@ -74,6 +78,37 @@ def calculate_qc(adata):
         .describe(percentiles=[.05, .5, .95])
         .to_string()
     )
+
+def detect_doublets(adata):
+    sc.pp.scrublet(
+        adata,
+        expected_doublet_rate=EXPECTED_DOUBLET_RATE,
+        n_prin_comps=N_PRIN_COMPS,
+        threshold=None,
+        rng=RANDOM_SEED,
+        out=False,
+    )
+
+    stats = {
+        "n_predicted_doublets": int(
+            adata.obs["predicted_doublet"].sum()
+        ),
+        "pct_predicted_doublets": (
+            adata.obs["predicted_doublet"].mean() * 100
+        ),
+        "doublet_score_threshold": adata.uns["scrublet"].get(
+            "threshold", np.nan
+        ),
+        "median_doublet_score": adata.obs["doublet_score"].median(),
+        "p95_doublet_score": adata.obs["doublet_score"].quantile(.95),
+        "max_doublet_score": adata.obs["doublet_score"].max(),
+    }
+
+    print("\n========== DOUBLET DETECTION ==========")
+    for key, value in stats.items():
+        print(f"{key}: {value}")
+
+    return stats
 
 # 3. Compare independently calculated mitochondrial percentages with GEO metadata
 def compare_published_mt(sample_id, adata):
@@ -285,6 +320,20 @@ def write_hb_qc_plot(sample_id, adata, output_path):
     fig.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
+def write_doublet_plot(adata, output_path):
+    sc.pl.scrublet_score_distribution(
+        adata,
+        show=False,
+    )
+
+    plt.savefig(
+        output_path,
+        dpi=300,
+        bbox_inches="tight",
+    )
+
+    plt.close()
+
 # 6. Compare QC distributions across samples
 def write_combined_qc_plot(cell_metrics, output_path):
     fig, axes = plt.subplots(2, 2, figsize=(14, 9))
@@ -334,35 +383,37 @@ def run_analysis(args):
 
         result = summarize_qc(sample_id, adata)
 
-        if args.detect_doublets:
-            sc.pp.scrublet(
-                adata,
-                expected_doublet_rate=0.05,
-            )
-
-            result["n_predicted_doublets"] = int(
-                adata.obs["predicted_doublet"].sum()
-            )
-
-            result["pct_predicted_doublets"] = (
-                adata.obs["predicted_doublet"].mean() * 100
-            )
-
-            print("\n========== DOUBLET DETECTION ==========")
-            print("Predicted doublets:", result["n_predicted_doublets"])
-            print("Doublet percentage:", result["pct_predicted_doublets"])
-
+        # Compare with published metadata
         if not args.skip_published_metadata:
             result.update(compare_published_mt(sample_id, adata))
+
+        # Optional doublet detection    
+        if args.detect_doublets:
+            result.update(detect_doublets(adata))
 
         # Preserve counts and all cells/genes. Only add QC annotations.
         adata.uns["processing_stage"] = "qc_metrics"
         output_path = OUTPUT_DIR / f"{sample_id}_qc_metrics.h5ad"
 
         adata.write_h5ad(output_path, compression="gzip")
-        write_qc_plot(sample_id, adata, PLOTS_DIR / f"{sample_id}_qc.png")
-        write_hb_qc_plot(sample_id, adata, PLOTS_DIR / f"{sample_id}_hb_qc.png")
 
+        # Generate QC plots
+        write_qc_plot(
+            sample_id, 
+            adata, 
+            PLOTS_DIR / f"{sample_id}_qc.png"
+        )
+        write_hb_qc_plot(
+            sample_id, adata, 
+            PLOTS_DIR / f"{sample_id}_hb_qc.png"
+        )
+        if args.detect_doublets:
+            write_doublet_plot(
+                adata,
+                PLOTS_DIR / f"{sample_id}_doublet_scores.png",
+            )
+
+        # Collect results
         results.append(result)
         cell_metrics.append(adata.obs[["sample_id", *QC_METRICS]].copy())
 
