@@ -1,0 +1,15 @@
+{
+    "T_cells": ["CD3D", "CD3E", "CD4", "CD8A"],
+    "B_cells": ["CD19", "MS4A1", "CD79A"],
+    "NK_cells": ["NKG7", "GNLY", "KLRD1"],
+    "Monocytes": ["LYZ", "CD14", "FCGR3A"],
+    "cDC1": ["CLEC9A", "XCR1", "BATF3"],
+    "cDC2": ["CD1C", "FCER1A", "CLEC10A"],
+    "pDC": ["CLEC4C", "IL3RA", "TCF4"],
+    "Hematopoietic_progenitors": ["CD34", "KIT", "PROM1"],
+    "Erythroid_cells": [
+        "HBA1", "HBA2", "HBB", "ALAS2",
+        "GYPA", "AHSP", "KLF1", "GATA1"
+    ],
+    "Megakaryocytes": ["PPBP", "PF4", "ITGA2B"]
+}
