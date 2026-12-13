@@ -1,182 +1,230 @@
-"""Filter QC-ready AnnData files and normalize counts per sample.
-
-Input:
-    results/qc/<sample>.h5ad
-    results/qc/qc_thresholds.tsv, optional
-
-Output:
-    results/normalized/<sample>.h5ad
-
-Usage:
-    python3 scripts/06_normalization.py
-    python3 scripts/06_normalization.py --input-dir results/qc --output-dir results/normalized
-    python3 scripts/06_normalization.py --resume
-"""
+"""Normalize combined count data and identify highly variable genes (no filtering)."""
 
 import argparse
-from pathlib import Path
 
 import anndata as ad
-import pandas as pd
+import numpy as np
 import scanpy as sc
+from scipy import sparse
+from scipy.sparse import issparse
+
+from b01_audit import scRNAseq_ROOT, DATASET_ID, EXPECTED_SAMPLES
 
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-INPUT_DIR = REPO_ROOT / "results" / "qc"
-OUTPUT_DIR = REPO_ROOT / "results" / "normalized"
-THRESHOLDS_PATH = INPUT_DIR / "qc_thresholds.tsv"
+# 1. Configuration
+DATA_DIR = scRNAseq_ROOT / "data" / "processed" / DATASET_ID
+INPUT_DIR = DATA_DIR / "combined"
+OUTPUT_DIR = DATA_DIR / "normalized"
+
 TARGET_SUM = 10_000
+N_TOP_GENES = 2_000
+HVG_FLAVOR = "seurat"
+BATCH_KEY = "sample_id"
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Filter QC-ready .h5ad files and normalize counts per cell."
-    )
-    parser.add_argument(
-        "--input-dir",
-        type=Path,
-        default=INPUT_DIR,
-        help="Directory containing QC .h5ad files. Default: results/qc.",
-    )
-    parser.add_argument(
-        "--output-dir",
-        type=Path,
-        default=OUTPUT_DIR,
-        help="Directory for normalized .h5ad files. Default: results/normalized.",
-    )
-    parser.add_argument(
-        "--thresholds",
-        type=Path,
-        default=THRESHOLDS_PATH,
-        help="QC threshold TSV. Default: results/qc/qc_thresholds.tsv.",
-    )
-    parser.add_argument(
-        "--target-sum",
-        type=float,
-        default=TARGET_SUM,
-        help="Counts per cell after library-size normalization. Default: 10000.",
-    )
-    parser.add_argument(
-        "--compression",
-        choices=("gzip", "lzf", "none"),
-        default="gzip",
-        help="Compression for output .h5ad files. Default: gzip.",
-    )
-    parser.add_argument(
-        "--resume",
-        action="store_true",
-        help="Skip output files that already exist and can be opened successfully.",
-    )
-    return parser.parse_args()
+# 2. Load and validate combined AnnData
+def load_combined():
+    input_path = INPUT_DIR / "combined_counts.h5ad"
+    adata = ad.read_h5ad(input_path)
 
+    if adata.uns.get("processing_stage") != "combined_counts":
+        raise ValueError("Expected combined count data")
 
-def load_thresholds(path: Path) -> pd.DataFrame:
-    if not path.exists():
-        return pd.DataFrame()
-    return pd.read_csv(path, sep="\t").set_index("sample_id")
+    if adata.uns.get("expression_scale") != "unnormalized_counts":
+        raise ValueError("Expected unnormalized counts in .X")
 
+    if "log1p" in adata.uns or "normalization" in adata.uns:
+        raise ValueError("Input already contains normalization metadata")
 
-def get_threshold(sample_id: str, thresholds: pd.DataFrame) -> pd.Series | None:
-    if thresholds.empty:
-        return None
-    if sample_id in thresholds.index:
-        return thresholds.loc[sample_id]
-    if "default" in thresholds.index:
-        return thresholds.loc["default"]
-    return None
+    if not adata.obs_names.is_unique or not adata.var_names.is_unique:
+        raise ValueError("Duplicate cell or gene IDs")
 
+    X = adata.X
 
-def qc_filter(adata: ad.AnnData, threshold: pd.Series | None) -> ad.AnnData:
-    if threshold is None:
-        adata.obs["qc_pass"] = True
-        return adata.copy()
+    if X is None or adata.n_obs == 0 or adata.n_vars == 0:
+        raise ValueError("Missing expression data")
 
-    obs = adata.obs
-    qc_pass = (
-        (obs["total_counts"] >= threshold["min_counts"])
-        & (obs["total_counts"] <= threshold["max_counts"])
-        & (obs["n_genes_by_counts"] >= threshold["min_genes"])
-        & (obs["n_genes_by_counts"] <= threshold["max_genes"])
-        & (obs["pct_counts_mt"] <= threshold["max_pct_mt"])
+    if not isinstance(
+        X, (np.ndarray, sparse.csr_matrix, sparse.csc_matrix)
+    ):
+        raise TypeError("Unsupported expression matrix type")
+
+    if BATCH_KEY not in adata.obs:
+        raise ValueError("Missing sample IDs")
+
+    samples = adata.obs[BATCH_KEY]
+    if samples.isna().any() or set(samples.unique()) != set(EXPECTED_SAMPLES):
+        raise ValueError("Combined sample IDs do not match expected samples")
+
+    # Check stored values without converting the sparse matrix to dense.
+    values = (
+        X.data
+        if isinstance(X, (sparse.csr_matrix, sparse.csc_matrix))
+        else X
     )
 
-    adata.obs["qc_pass"] = qc_pass.to_numpy()
-    return adata[qc_pass].copy()
+    if not np.isfinite(values).all() or (values < 0).any():
+        raise ValueError("Counts must be finite and nonnegative")
 
+    if not np.equal(values, np.floor(values)).all():
+        raise ValueError("Noninteger expression values found")
 
-def normalize_log1p(adata: ad.AnnData, target_sum: float) -> ad.AnnData:
-    adata.layers["counts"] = adata.X.copy()
+    totals = np.asarray(X.sum(axis=1)).ravel()
+    if not np.isfinite(totals).all() or (totals <= 0).any():
+        raise ValueError("Invalid cell counts after gene alignment")
 
-    sc.pp.normalize_total(adata, target_sum=target_sum)
-    sc.pp.log1p(adata)
-
-    adata.uns["normalization"] = {
-        "method": "scanpy_normalize_total_log1p",
-        "target_sum": target_sum,
-    }
+    print("Input:", input_path)
+    print(adata)
+    print("\nCells per sample:")
+    print(samples.value_counts())
 
     return adata
 
 
-def is_readable_h5ad(path: Path) -> bool:
-    if not path.exists():
-        return False
+# 3. Preserve counts and normalize expression
+def normalize_log1p(adata, target_sum):
+    X = adata.X
 
-    try:
-        backed = ad.read_h5ad(path, backed="r")
-        backed.file.close()
-    except Exception:
-        return False
+    if X is None or adata.n_obs == 0 or adata.n_vars == 0:
+        raise ValueError("Missing expression data")
 
-    return True
+    if not isinstance(
+        X, (np.ndarray, sparse.csr_matrix, sparse.csc_matrix)
+    ):
+        raise TypeError("Unsupported expression matrix type")
+
+    # The current combine_samples.py does not create a counts layer.
+    if "counts" in adata.layers:
+        raise ValueError("Unexpected existing counts layer; check combined input")
+
+    adata.layers["counts"] = X.copy()
+    original_totals = np.asarray(X.sum(axis=1)).ravel()
+
+    sc.pp.normalize_total(adata, target_sum=target_sum)
+
+    X = adata.X
+    if X is None:
+        raise ValueError("Missing normalized expression matrix")
+
+    normalized_totals = np.asarray(X.sum(axis=1)).ravel()
+    if not np.allclose(normalized_totals, target_sum, rtol=1e-5, atol=1e-3):
+        raise ValueError("Unexpected library sizes after normalization")
+
+    sc.pp.log1p(adata)
+
+    adata.uns["normalization"] = {
+        "method": "normalize_total_log1p",
+        "target_sum": target_sum,
+    }
+    adata.uns["expression_scale"] = "log1p_normalized_counts"
+
+    print("\n========== NORMALIZATION ==========")
+    print("Median counts before normalization:", np.median(original_totals))
+    print("Target total counts:", target_sum)
+    print("Minimum normalized total before log1p:", normalized_totals.min())
+    print("Maximum normalized total before log1p:", normalized_totals.max())
+    print("Original counts preserved in .layers['counts']")
 
 
-def write_h5ad(adata: ad.AnnData, output_path: Path, compression: str) -> None:
-    compression_arg = None if compression == "none" else compression
-    try:
-        adata.write_h5ad(output_path, compression=compression_arg)
-    except OSError as error:
-        if error.errno == 28 or "No space left on device" in str(error):
-            raise OSError(
-                f"No space left while writing {output_path}. "
-                "Free disk space, remove any partial output file, then rerun with --resume."
-            ) from error
-        raise
+# 4. Identify highly variable genes without subsetting
+def select_hvgs(adata, n_top_genes, batch_key):
+    sc.pp.highly_variable_genes(
+        adata,
+        flavor=HVG_FLAVOR,
+        n_top_genes=n_top_genes,
+        batch_key=batch_key,
+        subset=False,
+    )
+
+    n_selected = int(adata.var["highly_variable"].sum())
+    if n_selected == 0:
+        raise ValueError("No highly variable genes selected")
+
+    adata.uns["hvg_selection"] = {
+        "flavor": HVG_FLAVOR,
+        "n_top_genes_requested": n_top_genes,
+        "n_hvgs_selected": n_selected,
+        "batch_key": batch_key if batch_key is not None else "none",
+        "subset": False,
+    }
+
+    print("\n========== HIGHLY VARIABLE GENES ==========")
+    print("HVG method:", HVG_FLAVOR)
+    print("Batch key:", batch_key)
+    print("Requested HVGs:", n_top_genes)
+    print("Selected HVGs:", n_selected)
+    print("Total genes retained:", adata.n_vars)
 
 
-def main() -> None:
+# 5. Coordinate normalization and save checkpoint
+def run_analysis(args):
+    if not np.isfinite(args.target_sum) or args.target_sum <= 0:
+        raise ValueError("Target sum must be finite and positive")
+
+    print(f"\n{'=' * 60}\nNORMALIZATION\n{'=' * 60}")
+    adata = load_combined()
+    original_shape = adata.shape
+
+    if not 1 <= args.n_top_genes <= adata.n_vars:
+        raise ValueError("Number of HVGs must be between 1 and total genes")
+
+    normalize_log1p(adata, args.target_sum)
+    batch_key = None if args.no_batch_aware_hvg else BATCH_KEY
+    select_hvgs(adata, args.n_top_genes, batch_key)
+
+    if adata.shape != original_shape:
+        raise ValueError("Unexpected cell or gene loss")
+
+    adata.uns["processing_stage"] = "normalized"
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    # Keep parameter-sensitivity runs separate from the default checkpoint.
+    suffix = ""
+    if args.target_sum != TARGET_SUM:
+        suffix += f"_target{args.target_sum:g}"
+    if args.n_top_genes != N_TOP_GENES:
+        suffix += f"_{args.n_top_genes}hvg"
+    if args.no_batch_aware_hvg:
+        suffix += "_global"
+
+    output_path = OUTPUT_DIR / f"normalized{suffix}.h5ad"
+    adata.write_h5ad(output_path, compression="gzip")
+
+    print("\n========== NORMALIZATION SUMMARY ==========")
+    print(adata)
+    print("Cells and genes retained:", adata.shape)
+    print("No additional QC filtering applied.")
+    print("Saved:", output_path)
+    return 0
+
+
+# 6. Command-line arguments and entry point
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--target-sum",
+        type=float,
+        default=TARGET_SUM,
+        help="Total counts per cell before log1p; default: 10000",
+    )
+    parser.add_argument(
+        "--n-top-genes",
+        type=int,
+        default=N_TOP_GENES,
+        help="Number of highly variable genes; default: 2000",
+    )
+    parser.add_argument(
+        "--no-batch-aware-hvg",
+        action="store_true",
+        help="Select HVGs globally rather than by sample",
+    )
+    return parser.parse_args()
+
+
+def main():
     args = parse_args()
-    input_dir = args.input_dir.expanduser().resolve()
-    output_dir = args.output_dir.expanduser().resolve()
-    thresholds_path = args.thresholds.expanduser().resolve()
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    h5ad_files = sorted(input_dir.glob("*.h5ad"))
-    if not h5ad_files:
-        raise FileNotFoundError(f"No .h5ad files found in {input_dir}")
-
-    thresholds = load_thresholds(thresholds_path)
-
-    for h5ad_path in h5ad_files:
-        sample_id = h5ad_path.stem
-        output_path = output_dir / f"{sample_id}.h5ad"
-        if args.resume and is_readable_h5ad(output_path):
-            print(f"Skipping {sample_id}.h5ad; readable output already exists")
-            continue
-
-        adata = ad.read_h5ad(h5ad_path)
-        n_cells_before = adata.n_obs
-
-        adata = qc_filter(adata, get_threshold(sample_id, thresholds))
-        adata = normalize_log1p(adata, args.target_sum)
-        write_h5ad(adata, output_path, args.compression)
-
-        print(
-            f"Wrote {sample_id}.h5ad: "
-            f"{n_cells_before} cells before QC, {adata.n_obs} cells after QC"
-        )
+    return run_analysis(args)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
