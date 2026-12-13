@@ -36,7 +36,7 @@ The FASTQ route requires Linux/Bash, STAR (default version 2.7.11b), `zcat`, `gz
 
 ## Running and Testing the Pipeline
 
-Run commands from **`~/scRNAseq_pipeline` with the environment active**, except for the QC block, which explicitly enters `src/`. Paths below are relative to the repository root. The AML6_REM doublet test is recorded under **Verified QC result**. Other commands are execution procedures checked against the source. They were not run as end-to-end tests during this documentation review. Treat each stage's checks as expected results.
+Run commands from **`~/scRNAseq_pipeline` with the environment active** unless a block enters `src/`. Paths below are relative to the repository root. The AML6_REM doublet test is recorded under **Verified QC result**. Other commands are execution procedures checked against the source. They were not run as end-to-end tests during this documentation review. Treat each stage's checks as expected results.
 
 ### FASTQ route — alignment and counting
 
@@ -150,7 +150,32 @@ Choose the command for the intended run. **Rerunning QC without `--detect-double
 
 **Verified QC result.** The single-sample command `python qc.py --sample AML6_REM --detect-doublets` completed successfully. Input and output each contained **3,591 cells × 23,219 genes**. **0** cells failed the published thresholds. Mitochondrial percentages agreed for **3,591/3,591 cells (100%)**. Scrublet flagged **34 cells (0.95%)**. No cells or genes were removed. These figures are specific to AML6_REM.
 
-After a batch run, open `notebooks/qc_review.ipynb` to compare samples and preview custom cutoffs. Setting `save_thresholds = True` saves the selected sample's decision to `reports/qc/GSE235063/qc_thresholds.tsv`. Return to the repository root before running the downstream commands.
+After a batch run, open `notebooks/qc_review.ipynb` to compare samples and preview custom cutoffs. Setting `save_thresholds = True` saves the selected sample's decision to `reports/qc/GSE235063/qc_thresholds.tsv`.
+
+### GEO route — audit gene alignment and combine samples
+
+**Prerequisites.** Run `python qc.py --detect-doublets` for all nine samples to generate `data/processed/GSE235063/qc_metrics/<sample>_qc_metrics.h5ad`. The audit also requires `config/marker_genes.json`.
+
+**Run the gene alignment audit.**
+
+```bash
+cd ~/scRNAseq_pipeline/src
+python combine_samples.py
+```
+
+Open `notebooks/combine_review.ipynb` to review the three reports in `reports/combine/GSE235063/` and assess whether the inner join is justified for joint clustering and annotation.
+
+- `gene_alignment_summary.tsv` gives per-sample gene and UMI retention, including the number of cells that would lose all counts.
+- `gene_availability.tsv` lists which samples contain each gene.
+- `marker_availability.tsv` lists which samples contain each configured marker and whether the inner join retains it.
+
+**Combine the samples.** After reviewing the audit, run from the same `src/` directory.
+
+```bash
+python combine_samples.py --combine
+```
+
+**Expected output.** `data/processed/GSE235063/combined/combined_counts.h5ad` contains **52,887 cells × 21,298 genes** for the current nine-sample dataset. The inner join keeps genes shared by all nine samples and preserves their original expression counts, along with cell metadata, per-cell QC metrics, and doublet annotations. This step performs no additional cell filtering or normalization.
 
 ### Shared downstream stages
 
