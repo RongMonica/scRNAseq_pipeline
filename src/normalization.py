@@ -132,7 +132,7 @@ def select_hvgs(adata, n_top_genes, batch_key):
         adata,
         flavor=HVG_FLAVOR,
         n_top_genes=n_top_genes,
-        batch_key=batch_key,
+        batch=adata.obs[batch_key] if batch_key else None,
         subset=False,
     )
 
