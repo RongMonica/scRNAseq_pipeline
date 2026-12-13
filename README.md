@@ -3,8 +3,8 @@
 This repository analyzes single-cell RNA-seq data from AML samples. Choose the route that matches the input.
 
 - **FASTQ route.** STARsolo aligns paired reads and produces raw and filtered count triplets. These can be converted to 10x H5, with optional CellBender background removal on raw H5.
-- **GEO route (GSE235063).** Audit the published processed count triplets against GEO metadata, import the counts into AnnData, then assess QC. The nine supported sample IDs combine `AML6`, `AML11`, or `AML16` with `_DX`, `_REM`, or `_REL`.
-- **Shared downstream analysis.** Filtering and normalization, clustering, and marker-based annotation can use either route once per-sample AnnData files with counts and QC metrics are available. The current importer and QC CLI use the GSE235063 layout and sample IDs. The repository has no general STARsolo/10x H5/CellBender-to-QC AnnData importer.
+- **GEO route (GSE235063).** Audit the published processed count triplets against GEO metadata, import the counts into AnnData, assess QC, combine samples, and normalize the shared counts. The nine supported sample IDs combine `AML6`, `AML11`, or `AML16` with `_DX`, `_REM`, or `_REL`.
+- **Shared downstream analysis.** The clustering script accepts normalized per-sample AnnData files from either route for clustering and marker-based annotation. The current importer and QC CLI use the GSE235063 layout and sample IDs. The repository has no general STARsolo/10x H5/CellBender-to-QC AnnData importer.
 
 ## Repository layout
 
@@ -116,7 +116,7 @@ After a passing audit, the importer reads the three count files, transposes gene
 
 ### Quality control — assessment and review
 
-`src/qc.py` reads the imported H5AD for each selected sample. It calculates library depth, detected genes, and mitochondrial, ribosomal, and hemoglobin percentages. It counts cells below 1,000 counts or 500 genes, or above 15% mitochondrial counts. Each cell contributes at most once to `n_failed_qc`. QC annotates all cells and genes. Actual filtering happens during normalization.
+`src/qc.py` reads the imported H5AD for each selected sample. It calculates library depth, detected genes, and mitochondrial, ribosomal, and hemoglobin percentages. It counts cells below 1,000 counts or 500 genes, or above 15% mitochondrial counts. Each cell contributes at most once to `n_failed_qc`. QC annotates all cells and genes.
 
 ```bash
 cd ~/scRNAseq_pipeline
@@ -177,43 +177,41 @@ python combine_samples.py --combine
 
 **Expected output.** `data/processed/GSE235063/combined/combined_counts.h5ad` contains **52,887 cells × 21,298 genes** for the current nine-sample dataset. The inner join keeps genes shared by all nine samples and preserves their original expression counts, along with cell metadata, per-cell QC metrics, and doublet annotations. This step performs no additional cell filtering or normalization.
 
-### Shared downstream stages
+### GEO route — normalization and highly variable genes
 
-**Filtering and normalization.** `src/normalization.py` reads per-sample count H5ADs with `total_counts`, `n_genes_by_counts`, and `pct_counts_mt` in `.obs`. It filters using the optional reviewed threshold TSV, stores retained counts in `.layers["counts"]`, then applies `normalize_total` (default target 10,000) and `log1p`.
+`src/normalization.py` reads `data/processed/GSE235063/combined/combined_counts.h5ad`, preserves the original counts in `.layers["counts"]`, and applies library-size normalization followed by `log1p`. It marks highly variable genes (HVGs) in `.var["highly_variable"]` and retains all cells and genes.
 
-The script looks up thresholds by **input filename stem**. GEO QC writes `AML6_REM_qc_metrics.h5ad` while the notebook saves `sample_id=AML6_REM`. The commands below stage symlinks with matching names in a new directory. Before filtering, check the TSV has one row per intended sample or a `default` row, plus numeric `min_counts`, `max_counts`, `min_genes`, `max_genes`, and `max_pct_mt`. Use `inf` for an unbounded maximum: a blank maximum from the notebook fails the comparison for every cell in that row. A missing TSV or unmatched sample without a default keeps all cells. Doublet flags do not participate in this filter.
+- `--target-sum` sets the target library size per cell before `log1p` (default 10,000).
+- `--n-top-genes` sets the requested number of HVGs (default 2,000).
+- `--no-batch-aware-hvg` selects HVGs globally across all cells. By default, selection accounts for each sample using `sample_id`.
+
+Run from the repository root. The expected filenames under `data/processed/GSE235063/normalized/` appear beside each command.
 
 ```bash
 cd ~/scRNAseq_pipeline
-qc_dir="$PWD/data/processed/GSE235063/qc_metrics"
-thresholds="$PWD/reports/qc/GSE235063/qc_thresholds.tsv"
-review_dir=$(mktemp -d)
 
-# Test one sample with the reviewed thresholds
-mkdir "$review_dir/one"
-ln -s "$qc_dir/AML6_REM_qc_metrics.h5ad" "$review_dir/one/AML6_REM.h5ad"
-python src/normalization.py --input-dir "$review_dir/one" --thresholds "$thresholds" \
-  --output-dir "$review_dir/normalized"
+# Default normalization
+python src/normalization.py                        # normalized.h5ad
 
-# Process all GEO samples
-mkdir "$review_dir/all"
-for file in "$qc_dir"/*_qc_metrics.h5ad; do
-  name=$(basename "$file" _qc_metrics.h5ad)
-  ln -s "$file" "$review_dir/all/$name.h5ad"
-done
-python src/normalization.py --input-dir "$review_dir/all" --thresholds "$thresholds" \
-  --output-dir results/normalized/GSE235063
+# Change the target library size
+python src/normalization.py --target-sum 20000     # normalized_target20000.h5ad
+
+# Select 3,000 or 5,000 HVGs
+python src/normalization.py --n-top-genes 3000     # normalized_3000hvg.h5ad
+python src/normalization.py --n-top-genes 5000     # normalized_5000hvg.h5ad
+
+# Perform global HVG selection
+python src/normalization.py --no-batch-aware-hvg   # normalized_global.h5ad
 ```
 
-For existing `results/qc/<sample>.h5ad` inputs, `python src/normalization.py` uses `results/qc/qc_thresholds.tsv` and writes `results/normalized/<sample>.h5ad`. There is no sample flag. Other options are `--target-sum`, `--compression {gzip,lzf,none}` (default `gzip`), and `--resume` (skips readable outputs, even if thresholds changed). Check that output cell counts match the notebook preview, the gene axis is preserved, and `.layers["counts"]` contains the retained cells' original counts.
+After default normalization, run all cells in `notebooks/normalization_review.ipynb` with the project kernel. The notebook checks the aligned counts and log-normalized expression against the combined input, then reviews library sizes, HVG recurrence, marker coverage, and mitochondrial, ribosomal, and hemoglobin gene representation before PCA. It compares HVG overlap and marker coverage when the 3,000-HVG, 5,000-HVG, or global checkpoint is available. Figures are saved under `plots/normalization/GSE235063/` and summary tables under `reports/normalization/GSE235063/`.
+
+### Shared downstream stages
 
 **Clustering and batch correction.** `src/clustering.py` reads normalized H5ADs directly inside `--input-dir` (excluding `merged_*`), sets sample IDs from file stems, and joins on shared genes. It keeps full shared-gene expression in `.raw` before selecting highly variable genes. It then runs optional ComBat, PCA, neighbors, UMAP, and Leiden clustering.
 
 ```bash
-# Test on the single normalized sample from the preceding block
-python src/clustering.py --input-dir "$review_dir/normalized" \
-  --output "$review_dir/clustered.h5ad" --plots-dir "$review_dir/plots"
-# Cluster all normalized GEO samples together
+# For separately prepared per-sample normalized H5ADs in this directory
 python src/clustering.py --input-dir results/normalized/GSE235063
 ```
 
@@ -222,9 +220,7 @@ For flat `results/normalized/` inputs use `python src/clustering.py`. Options ar
 **Marker genes and annotation.** `src/marker_genes.py` takes one clustered H5AD with cluster labels and UMAP coordinates. It ranks cluster-vs-rest genes by Wilcoxon testing and assigns each cluster the highest-scoring broad AML marker set. At least one marker set needs two genes present. Review the labels against the ranked genes.
 
 ```bash
-# Alternative inputs. Both commands write to the same fixed result directories.
-python src/marker_genes.py --input "$review_dir/clustered.h5ad"   # Single-sample clusters
-python src/marker_genes.py                                      # Combined clusters
+python src/marker_genes.py
 ```
 
 The default input is `results/clustering/clustered.h5ad`. Use `--groupby` (default `leiden`), `--top-n` (default 100 per group), or `--marker-sets <file>` for a TSV/CSV with `cell_type` and `gene` columns. Check `results/markers/cluster_markers.tsv` for ranked genes per group and `results/annotation/cluster_annotations.tsv` for one label per group. Confirm `results/annotation/annotated.h5ad` retains all clustered cells with `.obs["cell_type"]`. Review `plots/annotation/umap_<groupby>.png` and `umap_cell_type.png` with `notebooks/03_marker_annotation.ipynb`. Start the clustering and annotation notebooks with the kernel working directory set to `notebooks/`.

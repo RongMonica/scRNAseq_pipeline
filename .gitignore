@@ -24,15 +24,8 @@ tmp/
 temp/
 
 # Large or generated data
-data/*.tar
-data/*.tar.gz
-data/*.tgz
-data/*.zip
-data/flat_raw/
-data/raw/
-data/raw_h5/
-data/clean_data/
-data/processed/
+/data/
+/reports/normalization
 
 # References and generated analysis outputs
 reference/
