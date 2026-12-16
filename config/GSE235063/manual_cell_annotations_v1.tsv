@@ -1,0 +1,26 @@
+cluster	cell_type	cell_subtype	confidence	markers	flag
+0	Myeloid	Immature granulocytic-like	high	ELANE, PRTN3, AZU1, IGFBP2	review_malignancy
+1	Myeloid	Myeloid-like, unresolved subtype	medium	LYZ, MPEG1, TNNT1, MSLN	review_malignancy
+2	T cell	T cell, unresolved subtype	high	CD3D, CD3E, LTB, IL32	none
+3	Cytotoxic lymphocyte	NK/cytotoxic T-like	medium	KLRD1, GNLY, GZMH, PRF1	resolve_NK_vs_T
+4	T cell	Activated/memory-like T cell	medium	CD3D, GZMK, TIGIT, CD27	none
+5	B cell	Mature B-like	high	MS4A1, IGHD, IGHM, CD79A	none
+6	T cell	Naive/central-memory-like T cell	medium	CD3D, IL7R, CCR7, LEF1	none
+7	Dendritic cell	Plasmacytoid DC-like	high	LILRA4, SCT, PACSIN1, PTCRA	none
+8	Monocyte	MAFB/THBS1-enriched monocyte-like	high	LYZ, LST1, MAFB, THBS1, CLEC7A	review_sample_effect
+9	T cell	IL7R-positive T-like	high	CD3D, IL7R, CAMK4	none
+10	Plasma cell	Plasma cell/plasmablast-like	high	TNFRSF17, MZB1, JCHAIN, FCRL5	none
+11	Progenitor	Aberrant progenitor-like	medium	SPINK2, SPAG6, HOXA5, ITGA2B	review_malignancy
+12	Megakaryocytic lineage	Platelet/megakaryocyte-like	high	PPBP, PF4, ITGA2B, TMEM40	none
+13	Progenitor	Hematopoietic progenitor-like	medium	CD34, HMGA2, HOPX, SPINK2	review_malignancy
+14	T cell	T cell, unresolved subtype	high	CD3D, IL32, CD27, LCK	none
+15	Monocyte	Classical monocyte-like	high	CD14, VCAN, FCN1, S100A8	review_sample_effect
+16	Myeloid	Immature myeloid/progenitor-like	medium	MPO, CD34, CAV1, POU4F1	review_malignancy
+17	Erythroid	Erythroid cell	high	ALAS2, GYPA, EPB42, KLF1	none
+18	Monocyte	LGMN/SEMA6B-enriched monocyte-like	high	LYZ, LST1, CD14, LGMN, SEMA6B	review_sample_effect
+19	Myeloid	Basophil-like	medium	IL1RL1, IL5RA, CPA3, HDC	review_malignancy
+20	Myeloid	Immature granulocytic-like	high	MPO, ELANE, KIT, RUNX1T1	review_malignancy
+21	Myeloid	Aberrant myeloid/progenitor-like	medium	PROM1, CCL23, CES1, LST1	review_malignancy
+22	Unresolved	Mixed T-myeloid program	medium	CD3D, CD3E, LYZ, LST1, PROM1, CCL23	suspected_doublet
+23	Myeloid	Immature granulocytic-like	high	MPO, ELANE, PRTN3, IGLL1	review_malignancy
+24	Progenitor	B-progenitor-like/aberrant progenitor	medium	BIRC7, CD24, DNTT, CD19	review_malignancy
