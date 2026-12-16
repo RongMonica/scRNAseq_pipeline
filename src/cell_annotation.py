@@ -18,7 +18,7 @@ OUTPUT_DIR = DATA_DIR / "cell_annotation"
 GROUPBY = "leiden"
 ANNOTATION_VERSION = "manual_v1"
 ANNOTATION_PATH = (
-    scRNAseq_ROOT / "config" / DATASET_ID / "manual_cell_annotation_v1.tsv"
+    scRNAseq_ROOT / "config" / DATASET_ID / "manual_cell_annotations_v1.tsv"
 )
 
 # Fingerprint of the reviewed 52,887-cell clustering (cell ID + cluster).
