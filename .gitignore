@@ -26,6 +26,7 @@ temp/
 # Large or generated data
 /data/
 /reports/normalization
+/reports/dc_full_cohort
 
 # References and generated analysis outputs
 reference/

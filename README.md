@@ -1,12 +1,22 @@
 # scRNA-seq pipeline for pediatric acute myeloid leukemia
 
-This repository reanalyzes nine samples from three patients in a longitudinal study of pediatric acute myeloid leukemia (AML). Each patient contributed one sample at diagnosis, remission, and relapse. The workflow starts with published count matrices, assigns provisional cell identities from cluster markers, and compares those identities with the investigators’ labels for the same cells. [GEO series GSE235063](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE235063)
+This project studies pediatric acute myeloid leukemia (AML) using longitudinal single-cell RNA-seq data. Branch B reanalyzes count matrices from three patients sampled at diagnosis, remission, and relapse and compares marker-based cell identities with the investigators’ labels. Branch C uses the investigators’ per-cell annotations from all 28 patients to study dendritic cell (DC) and immune composition in marrow and blood. [GEO series GSE235063](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE235063)
 
-- **Explore the results.** The saved [annotation review](notebooks/annotation_review.ipynb) shows lineage markers and within-patient changes in cell composition. The [published-label comparison](notebooks/annotation_comparison.ipynb) shows where the two annotations agree or differ in resolution.
-- **Starting with published counts?** Follow the [GSE235063 workflow](#gse235063-workflow).
-- **Starting with paired FASTQs?** Follow [FASTQ alignment and counting](#fastq-route--alignment-and-counting) to generate STARsolo matrices. [Triplet conversion and background removal](#optional-triplet-conversion-and-background-removal) cover 10x H5 and optional CellBender processing. Using those H5 files in the downstream workflow would require an importer for their layout and sample metadata.
+## Workflow branches
+
+Choose a branch based on the data you are starting with.
+
+| Branch | Starting data | First step |
+| --- | --- | --- |
+| A | Paired FASTQ files | Align reads and generate count matrices with STARsolo. See [FASTQ alignment and counting](#fastq-route--alignment-and-counting). |
+| B | Count triplets supplied by the study authors (matrix, barcodes, and genes) | Audit the published counts against the authors’ metadata, then import the triplets into AnnData. See the [GSE235063 workflow](#gse235063-workflow). |
+| C | Existing per-cell metadata supplied by the study authors | Download or reuse the 75 sample tables, audit their labels, and compare cell composition across disease stages. See the [full-cohort metadata workflow](#full-cohort-metadata-workflow). |
+
+For branch A, [triplet conversion and background removal](#optional-triplet-conversion-and-background-removal) cover 10x H5 conversion and optional CellBender processing. Using those H5 files in the downstream workflow would require an importer for their layout and sample metadata.
 
 ## Results from the nine-sample analysis
+
+The saved [annotation review](notebooks/annotation_review.ipynb) shows lineage markers and within-patient changes in cell composition. The [published-label comparison](notebooks/annotation_comparison.ipynb) shows where the two annotations agree or differ in resolution.
 
 The joint analysis retained **52,887 cells and 21,298 shared genes**. Marker review assigned the **25 Leiden clusters** to 11 broad categories, including one unresolved cluster. Its 141 cells express both T-cell and myeloid markers and carry a suspected-doublet flag. All cells remain in the sample composition summaries. [Manual annotation table](config/GSE235063/manual_cell_annotations_v1.tsv) · [Annotation review](notebooks/annotation_review.ipynb)
 
@@ -27,7 +37,7 @@ Run the commands below from the repository root. For notebooks, select `.venv` a
 
 ## GSE235063 workflow
 
-Use the commands in order for a full dataset run. The audit and review steps show where to inspect results before continuing. See [GEO audit and import](#geo-route--audit-and-import) for the required input filenames.
+Use the commands in order for the nine-sample count-matrix analysis in branch B. The audit and review steps show where to inspect results before continuing. See [GEO audit and import](#geo-route--audit-and-import) for the required input filenames.
 
 | Stage | Command from repository root | What to inspect |
 | --- | --- | --- |
@@ -43,6 +53,42 @@ Use the commands in order for a full dataset run. The audit and review steps sho
 | Apply the reviewed cluster annotations | `python src/cell_annotation.py` | [Annotation review](notebooks/annotation_review.ipynb) |
 | Compare annotations with published labels | `python src/annotation_comparison.py` | [Published-label comparison](notebooks/annotation_comparison.ipynb) |
 
+## Full-cohort metadata workflow
+
+Branch C starts from the authors’ `*processed_metadata.tsv.gz` files in `data/metadata/GSE235063/`. Each row represents one captured cell. The six steps below use these tables directly and run independently of FASTQ processing, count-matrix import, and clustering. After the [environment setup](#setup), run `python -m pip install requests statsmodels` to ensure the downloader and multiple-testing dependencies are available.
+
+| Step | Command from the repository root | Output |
+| --- | --- | --- |
+| Download metadata | `python src/c01_download_metadata.py` | Retrieves the processed metadata file for each GEO sample and skips existing files. If all 75 files are already present, start with the audit. |
+| Audit sample identities and labels | `python src/c02_metadata_audit.py` | Writes `metadata_audit.csv`, `sample_annotation_counts.csv`, and `annotation_inventory.csv`. Review console warnings and the `stage` column before comparing stages. |
+| Summarize DC composition | `python src/c03_dc_composition.py` | Writes `dc_sample_summary.csv` and `dc_stage_summary.csv`. Figures 01–04 show DC abundance, conventional and plasmacytoid DC subsets, paired trajectories, and sensitivity to the published malignancy label. |
+| Test paired changes in DC frequency | `python src/c04_dc_statistics.py` | Writes `dc_paired_statistics.csv` with pair counts, median changes, p-values, and adjusted q-values. Figure 05 shows the marrow comparisons. |
+| Compare immune populations | `python src/c05_immune_composition.py` | Writes `immune_composition.csv` and `immune_paired_statistics.csv`. Figure 06 shows DCs, monocytes, T cells, B cells, NK cells, and other nonmalignant cells by stage for each tissue. |
+| Relate DC changes to blast burden | `python src/c06_dc_blast_association.py` | Writes `dc_blast_paired_changes.csv` and `dc_blast_association.csv`. Figure 07 shows marrow DC changes against changes in reported clinical blast percentage and in the fraction of captured cells labeled malignant. |
+
+The analysis writes CSVs to `reports/dc_full_cohort/tables/` and 300-dpi PNGs to `plots/dc_full_cohort/`. The current run produces 12 figures. For example, `marrow_06_immune_composition.png` shows individual samples and stage medians, while `dc_05_paired_statistics.png` shows within-patient changes. The figure titles, panel titles, axis labels, and tick labels use the shared style in [c03_dc_composition.py](src/c03_dc_composition.py).
+
+### Cohort coverage and paired results
+
+The audit covers **353,948 cells from 75 samples and 28 patients**. Two marrow libraries have conflicting stage labels. The `Patient_Sample` field says diagnosis for `AML1_REM` and remission for `AML1_DX`. Both remain in the sample summary with a blank stage. The stage analyses use the other **73 samples**.
+
+| Tissue | Diagnosis (DX) | Remission (REM) | Relapse (REL) | Unresolved |
+| --- | ---: | ---: | ---: | ---: |
+| Bone marrow | 19 | 19 | 22 | 2 |
+| Peripheral blood | 7 | 4 | 2 | 0 |
+
+The primary measure, `dc_pct_normal`, is the percentage of cells labeled `Normal` in each sample that the authors classified as `cDC` or `pDC`. The sample table also reports DC frequency among all captured cells and among nonmalignant DCs plus monocytes. A zero denominator leaves a missing percentage.
+
+For each tissue and stage pair, the paired analysis uses patients with one eligible sample at each stage. It reports median within-patient changes in percentage points and uses a two-sided Wilcoxon signed-rank test when at least five pairs are available. DC q-values use Benjamini–Hochberg adjustment within tissue and endpoint family.
+
+| Bone marrow comparison | Paired patients | Median change in `dc_pct_normal` (percentage points) | Adjusted q-value |
+| --- | ---: | ---: | ---: |
+| DX to REM | 13 | +3.37 | 0.000732 |
+| REM to REL | 16 | −4.92 | 0.000275 |
+| DX to REL | 15 | +0.17 | 0.00585 |
+
+Each blood comparison has one evaluable pair for the primary measure, below the testing threshold. For the exploratory blast analysis, the script computes Spearman correlations of within-patient changes when at least five complete pairs are available and both measures vary. Clinical blast values were available at both diagnosis and relapse for 14 marrow patients, at diagnosis and remission for one, and at remission and relapse for none.
+
 ## Repository layout
 
 | Location | Contents |
@@ -52,11 +98,12 @@ Use the commands in order for a full dataset run. The audit and review steps sho
 | `data/raw/GSE235063/`, `data/metadata/GSE235063/` | Published count triplets and per-cell GEO metadata |
 | `data/processed/GSE235063/` | Stage checkpoints through `cell_annotation/cell_annotation.h5ad` and per-cell comparison tables under `annotation_comparison/` |
 | `reports/`, `plots/` | Audit and review tables, diagnostic figures, and notebook exports |
+| `reports/dc_full_cohort/tables/`, `plots/dc_full_cohort/` | Locally generated branch C metadata summaries, paired statistics, and figures for marrow and blood |
 | `reference/`, `results/preprocess/` | STAR reference files and per-sample STARsolo output |
 | `data/flat/`, `data/raw/`, `data/processed/` | Flat triplets and arranged per-sample triplets for H5 conversion |
 | `data/raw_h5/`, `data/filtered_h5/`, `data/clean_data/` | Raw, filtered, and CellBender-corrected H5 matrices |
 
-Git tracks the scripts, notebooks with saved outputs, configuration, and selected audit, QC, and gene alignment reports. To reproduce the GEO run, download the nine samples’ count triplets and metadata. The pipeline generates the H5AD checkpoints, comparison tables, and plots locally. Only the FASTQ route requires a STAR reference.
+Git tracks the scripts, notebooks with saved outputs, configuration, and selected audit, QC, and gene alignment reports. To reproduce branch B, download the nine samples’ count triplets and metadata. For branch C, use the metadata downloader in the full-cohort workflow. The pipeline generates the H5AD checkpoints, cohort tables, and plots locally. Only the FASTQ route requires a STAR reference.
 
 ## Running the pipeline
 
