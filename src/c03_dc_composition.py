@@ -19,6 +19,8 @@ MYELOID_TYPES = DC_TYPES + ["Monocytes", "CD16.Monocytes"]
 
 STAGE_COLORS = ["#526D82", "#16867D", "#B65D50"]
 FIGURE_STYLE = {
+    "font.size": 13,
+    "legend.fontsize": 13,
     "figure.titlesize": 18,
     "axes.titlesize": 15,
     "axes.labelsize": 15,

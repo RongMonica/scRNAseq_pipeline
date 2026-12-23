@@ -7,6 +7,7 @@ from scipy.stats import wilcoxon
 from statsmodels.stats.multitest import multipletests
 
 from b01_audit import scRNAseq_ROOT
+from c03_dc_composition import FIGURE_STYLE
 
 REPORT_DIR = scRNAseq_ROOT / 'reports' / 'dc_full_cohort'
 TABLE_DIR = REPORT_DIR / 'tables'
@@ -45,12 +46,13 @@ def adjust_fdr(results, family='family'):
     return results
 
 
+@plt.rc_context(FIGURE_STYLE)
 def plot_effects(results, figure_dir):
     data = results.loc[(results.biopsy_origin=='Marrow') & (results.family!='myeloid_threshold')].copy()
     labels = {'dc_pct_normal':'Normal DC / normal', 'dc_pct_total':'Normal DC / all',
               'all_dc_pct_total':'All DC labels / all', 'cDC_pct_normal':'Normal cDC / normal',
               'pDC_pct_normal':'Normal pDC / normal'}
-    fig, axes = plt.subplots(1,3,figsize=(12,4.3),sharey=True,layout='constrained')
+    fig, axes = plt.subplots(1,3,figsize=(13,4.8),sharey=True,layout='constrained')
     for ax,(a,b) in zip(axes,PAIRS):
         g = data.loc[(data['first']==a)&(data['second']==b)].set_index('metric').reindex(labels)
         y = np.arange(len(g))
@@ -59,10 +61,10 @@ def plot_effects(results, figure_dir):
         for i, row in enumerate(g.itertuples()):
             if np.isfinite(row.median_change):
                 q = f'q={row.q_value:.3g}' if np.isfinite(row.q_value) else 'not tested'
-                ax.annotate(f'n={row.n_pairs}; {q}',(row.median_change,i),xytext=(0,7),textcoords='offset points',ha='center',fontsize=8)
+                ax.annotate(f'n={row.n_pairs}; {q}',(row.median_change,i),xytext=(0,7),textcoords='offset points',ha='center')
         ax.set_yticks(y,list(labels.values())); ax.set_ylim(len(y)-.5,-.7)
         ax.set_title(f'{a} → {b}'); ax.set_xlabel('Median paired change (pp)'); ax.grid(axis='x',alpha=.2)
-        ax.margins(x=.3)
+        ax.margins(x=.5)
     fig.suptitle('Bone marrow: patient-paired DC composition changes')
     fig.savefig(figure_dir/'dc_05_paired_statistics.png',dpi=300); plt.close(fig)
 
